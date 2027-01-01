@@ -16,7 +16,7 @@ def parse_args():
     p.add_argument('--smoke-test', required=True, dest='smoke_test', help='Exact smoke test to run after change')
     p.add_argument('--risk', choices=['low', 'medium', 'high'], required=True)
     p.add_argument('--rollback', help='Known rollback path or backup target')
-    p.add_argument('--secrets-involved', action='store_true', help='Flag if secrets/auth material are involved')
+    p.add_argument('--secrets-involved', action='store_true', help='Require acknowledgment and hide sensitive preflight details in both output formats')
     p.add_argument('--allow-plaintext-secrets', action='store_true', help='Acknowledge plaintext secret risk explicitly')
     p.add_argument('--strict', action='store_true', help='Enable stricter policy checks for higher-risk changes')
     p.add_argument('--require-model-exists', help='Require a specific model key to exist in agents.defaults.models')
@@ -88,7 +88,11 @@ def main():
         'detail': args.smoke_test
     })
 
-    backup = latest_backup(target)
+    try:
+        backup = latest_backup(target)
+    except OSError:
+        # A failed lookup cannot establish a usable backup.
+        backup = None
     checks.append({
         'name': 'backup_present',
         'ok': backup is not None,
@@ -132,9 +136,13 @@ def main():
             })
 
     if args.secrets_involved:
+        # Report the policy outcome without serializing the option itself.
+        acknowledged = False
+        if args.allow_plaintext_secrets:
+            acknowledged = True
         checks.append({
             'name': 'plaintext_secret_acknowledged',
-            'ok': args.allow_plaintext_secrets,
+            'ok': acknowledged,
             'detail': 'Secrets involved; explicit acknowledgment required if plaintext handling is expected'
         })
 
@@ -150,11 +158,20 @@ def main():
             'detail': str(target)
         })
 
+    # Apply one output policy before deriving failures or formatting text/JSON.
+    display_target = str(target)
+    if args.secrets_involved:
+        display_target = '[redacted]'
+        checks = [
+            {'name': check['name'], 'ok': check['ok'], 'detail': '[redacted]'}
+            for check in checks
+        ]
+
     failures = [c for c in checks if not c['ok']]
     result = {
         'ok': len(failures) == 0,
         'risk': args.risk,
-        'target': str(target),
+        'target': display_target,
         'checks': checks,
         'failures': failures,
         'next': 'proceed' if len(failures) == 0 else 'stop'
